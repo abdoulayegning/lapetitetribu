@@ -15,9 +15,15 @@
         <div class="hidden lg:flex flex-col gap-14 pb-16">
             <div v-for="(row, r) in rows" :key="filter + r" class="flex flex-wrap items-start gap-x-8 gap-y-10">
                 <NuxtLink v-for="p in row" :key="p.slug" :to="'/' + p.slug" :id="'projet-' + p.slug"
-                    class="card group no-underline flex flex-col gap-3.5 min-w-0 flex-[1_1_320px]">
+                    class="card group no-underline flex flex-col gap-3.5 min-w-0 flex-[1_1_320px]"
+                    @mouseenter="play(p)" @mouseleave="stop(p)" @focus="play(p)" @blur="stop(p)">
                     <div class="relative overflow-hidden bg-[#1c1c1c] aspect-video">
                         <img v-if="p.image" class="w-full h-full object-cover transition-transform duration-700 ease-out group-hover:scale-[1.03]" :src="p.image + '?w=' + (row.length === 1 ? 2400 : 1400) + '&fm=webp&q=80'" :alt="p.title" loading="lazy">
+                        <!-- Looped videoThumbnail over the image while the pointer is on the card; loaded on first hover -->
+                        <video v-if="p.video" :ref="(el) => setVideo(p.slug, el)" :src="hovered[p.slug] ? p.video : undefined"
+                            class="absolute inset-0 w-full h-full object-cover transition-opacity duration-300 pointer-events-none"
+                            :class="playing === p.slug ? 'opacity-100' : 'opacity-0'"
+                            muted loop playsinline preload="none" disablePictureInPicture aria-hidden="true"></video>
                     </div>
                     <div class="flex flex-col gap-0.5">
                         <span class="text-[15px] font-medium leading-tight text-[#4a4a4a]">{{ p.client }}</span>
@@ -107,6 +113,29 @@ defineExpose({ jumpTo })
 
 let reduced = false
 
+/* ---------- Hover video (desktop) ---------- */
+
+const videos = {}
+const hovered = ref({}) // slugs whose video src has been set (first hover)
+const playing = ref(null)
+const setVideo = (slug, el) => { if (el) videos[slug] = el; else delete videos[slug] }
+const isVideo = (a) => (a?.fields?.file?.contentType || '').startsWith('video/')
+
+const play = async (p) => {
+    if (!p.video || reduced) return
+    hovered.value = { ...hovered.value, [p.slug]: true }
+    await nextTick()
+    const v = videos[p.slug]
+    if (!v) return
+    playing.value = p.slug
+    v.play().catch(() => {})
+}
+const stop = (p) => {
+    const v = videos[p.slug]
+    if (playing.value === p.slug) playing.value = null
+    if (v) v.pause()
+}
+
 const asset = (a) => (a?.fields?.file?.url ? 'https:' + a.fields.file.url : null)
 
 onMounted(async () => {
@@ -114,7 +143,7 @@ onMounted(async () => {
 
     const entries = await client.getEntries({
         content_type: 'studioWork',
-        select: 'fields.title,fields.slug,fields.client,fields.category,fields.imageThumbnail',
+        select: 'fields.title,fields.slug,fields.client,fields.category,fields.imageThumbnail,fields.videoThumbnail',
         order: '-sys.createdAt',
     })
     projects.value = entries.items.map((e) => ({
@@ -123,6 +152,7 @@ onMounted(async () => {
         client: e.fields.client?.fields?.name || '',
         category: e.fields.category || '',
         image: asset(e.fields.imageThumbnail),
+        video: isVideo(e.fields.videoThumbnail) ? asset(e.fields.videoThumbnail) : null,
     }))
 })
 </script>
