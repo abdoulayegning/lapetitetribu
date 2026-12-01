@@ -8,10 +8,10 @@
                 <div class="rt-text lg:col-start-3 lg:col-span-8 flex flex-col gap-5 lg:gap-7" v-html="s.html"></div>
             </section>
 
-            <!-- Project film: a paragraph holding only a player.vimeo.com link -->
-            <section v-else-if="s.type === 'vimeo'" class="max-w-[1312px] mx-auto lg:px-8 pt-16 lg:pt-[120px]">
+            <!-- Project film: a paragraph holding only a Vimeo / YouTube link or embed code -->
+            <section v-else-if="s.type === 'film'" class="max-w-[1312px] mx-auto lg:px-8 pt-16 lg:pt-[120px]">
                 <div data-asset class="relative w-full aspect-video bg-[#0d0d0d]">
-                    <iframe class="absolute inset-0 w-full h-full" :src="s.src" frameborder="0" allow="autoplay; fullscreen; picture-in-picture; clipboard-write" allowfullscreen title="Film du projet"></iframe>
+                    <iframe class="absolute inset-0 w-full h-full" :src="s.src" frameborder="0" :allow="allowAttr" allowfullscreen title="Film du projet"></iframe>
                 </div>
             </section>
 
@@ -44,14 +44,77 @@ const escapeAttr = (value = '') => String(value)
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
 
-const isVimeo = (uri = '') => uri.includes('player.vimeo.com')
+const parseUrl = (value = '') => {
+    try {
+        const url = new URL(String(value).trim().replace(/&amp;/g, '&'))
+        return ['http:', 'https:'].includes(url.protocol) ? url : null
+    } catch {
+        return null
+    }
+}
 
-const RenderVimeo = (uri) =>
+// YouTube `t` / `start`: "90", "90s" or "1h2m30s" → seconds
+const toSeconds = (value) => {
+    if (!value) return 0
+    if (/^\d+$/.test(value)) return Number(value)
+    const m = value.match(/^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/)
+    return m ? (Number(m[1] || 0) * 3600 + Number(m[2] || 0) * 60 + Number(m[3] || 0)) : 0
+}
+
+// Any Vimeo or YouTube URL → { src, provider } for its player, or null.
+// The src is rebuilt from the video id: nothing else from the URL reaches the iframe.
+const toVideoEmbed = (value) => {
+    const url = parseUrl(value)
+    if (!url) return null
+    const host = url.hostname.replace(/^(www|m)\./, '')
+    const parts = url.pathname.split('/').filter(Boolean)
+
+    if (host === 'vimeo.com' || host === 'player.vimeo.com') {
+        // player.vimeo.com/video/ID, vimeo.com/ID, vimeo.com/ID/HASH, vimeo.com/channels/x/ID…
+        const i = host === 'player.vimeo.com'
+            ? (parts[0] === 'video' ? 1 : -1)
+            : parts.findIndex((p) => /^\d+$/.test(p))
+        const id = parts[i]
+        if (!id || !/^\d+$/.test(id)) return null
+        // Unlisted videos need their privacy hash
+        const hash = url.searchParams.get('h') || (/^[0-9a-f]+$/i.test(parts[i + 1] || '') ? parts[i + 1] : '')
+        return { provider: 'vimeo', src: `https://player.vimeo.com/video/${id}${hash ? `?h=${hash}` : ''}` }
+    }
+
+    let id = null
+    if (host === 'youtu.be') id = parts[0]
+    else if (['youtube.com', 'music.youtube.com', 'youtube-nocookie.com'].includes(host)) {
+        if (parts[0] === 'watch') id = url.searchParams.get('v')
+        else if (['embed', 'shorts', 'live', 'v'].includes(parts[0])) id = parts[1]
+    }
+    if (!id || !/^[\w-]{11}$/.test(id)) return null
+    const start = toSeconds(url.searchParams.get('start') || url.searchParams.get('t'))
+    return { provider: 'youtube', src: `https://www.youtube-nocookie.com/embed/${id}${start ? `?start=${start}` : ''}` }
+}
+
+// A link that is already a player URL (not a regular watch page)
+const isPlayerUrl = (value) => {
+    const url = parseUrl(value)
+    if (!url) return false
+    const host = url.hostname.replace(/^www\./, '')
+    return host === 'player.vimeo.com' || (['youtube.com', 'youtube-nocookie.com'].includes(host) && url.pathname.startsWith('/embed/'))
+}
+
+// Pasted embed code: `<iframe src="…">`, possibly wrapped in Vimeo's <div> and <script>
+const iframeSrc = (text) => {
+    if (!/^</.test(text) || !/>$/.test(text)) return null
+    const m = text.match(/<iframe\b[^>]*?\ssrc\s*=\s*(["'])(.*?)\1/i)
+    return m ? m[2] : null
+}
+
+const allowAttr = 'autoplay; fullscreen; picture-in-picture; clipboard-write; encrypted-media'
+
+const RenderVideo = ({ src }) =>
     `<span class="block relative w-full aspect-video my-3">` +
-        `<iframe class="absolute inset-0 w-full h-full" src="${escapeAttr(uri)}" frameborder="0" allow="autoplay; fullscreen; picture-in-picture; clipboard-write" allowfullscreen></iframe>` +
+        `<iframe class="absolute inset-0 w-full h-full" src="${escapeAttr(src)}" frameborder="0" allow="${allowAttr}" allowfullscreen></iframe>` +
     `</span>`
 
-// Text inside a section: marks, lists and links (a Vimeo link inside a sentence still becomes the player)
+// Text inside a section: marks, lists and links (a player link inside a sentence still becomes the player)
 const options = {
     renderMark: {
         [MARKS.BOLD]: (text) => `<strong>${text}</strong>`,
@@ -68,7 +131,8 @@ const options = {
         ).join('')}</li>`,
         [INLINES.HYPERLINK]: (node, next) => {
             const uri = node.data.uri
-            if (isVimeo(uri)) return RenderVimeo(uri)
+            const video = isPlayerUrl(uri) && toVideoEmbed(uri)
+            if (video) return RenderVideo(video)
             return `<a href="${escapeAttr(uri)}" target="_blank" rel="noopener">${next(node.content)}&nbsp;↗</a>`
         },
     }
@@ -80,13 +144,17 @@ const plainText = (node) => (node.content || []).map((n) => n.nodeType === 'text
 
 const isEmptyParagraph = (node) => node.content.every((n) => n.nodeType === 'text' && n.value.trim() === '')
 
-// A paragraph holding only a Vimeo link (plus empty text nodes) is the project film
-const soloVimeoLink = (node) => {
+// A paragraph holding only a video is the project film: a Vimeo / YouTube link,
+// the same URL as plain text, or pasted <iframe> embed code
+const soloVideo = (node) => {
     const meaningful = node.content.filter((n) => !(n.nodeType === 'text' && n.value.trim() === ''))
-    if (meaningful.length === 1 && meaningful[0].nodeType === INLINES.HYPERLINK && isVimeo(meaningful[0].data.uri)) {
-        return meaningful[0].data.uri
+    if (meaningful.length === 1 && meaningful[0].nodeType === INLINES.HYPERLINK) {
+        return toVideoEmbed(meaningful[0].data.uri)
     }
-    return null
+    const text = plainText(node).trim()
+    const src = iframeSrc(text)
+    if (src) return toVideoEmbed(src)
+    return /\s/.test(text) ? null : toVideoEmbed(text)
 }
 
 const assetSection = (node) => {
@@ -118,10 +186,10 @@ const sections = computed(() => {
             label = plainText(node)
         } else if (node.nodeType === BLOCKS.PARAGRAPH) {
             if (isEmptyParagraph(node)) continue
-            const vimeo = soloVimeoLink(node)
-            if (vimeo) {
+            const video = soloVideo(node)
+            if (video) {
                 flush()
-                out.push({ type: 'vimeo', src: vimeo })
+                out.push({ type: 'film', ...video })
             } else {
                 text.push(node)
             }
